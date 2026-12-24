@@ -1,0 +1,17 @@
+#!/bin/sh
+# Minimal init for MCLH-01 (stock MediaTek kernel 3.10.48, 32-bit ARM)
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /tmp
+mount -t tmpfs tmpfs /run
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+mkdir -p /dev
+[ -e /dev/console ] || mknod /dev/console c 5 1
+[ -e /dev/null ] || mknod /dev/null c 1 3
+[ -e /dev/tty ] || mknod /dev/tty c 5 0
+[ -e /dev/ptmx ] || mknod /dev/ptmx c 5 2
+chmod 666 /dev/null /dev/tty /dev/ptmx
+echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null
+/sbin/mdev -s 2>/dev/null
+exec /sbin/init

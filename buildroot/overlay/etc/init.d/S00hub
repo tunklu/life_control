@@ -1,0 +1,70 @@
+#!/bin/sh
+# Hub setup: network, telnet, CPU hotplug/thermal control
+NETLOG=/var/log/hub-net.log
+case "$1" in
+  start)
+    hostname smart-hub
+    echo /sbin/mdev > /proc/sys/kernel/hotplug 2>/dev/null
+    /sbin/mdev -s 2>/dev/null
+    mkdir -p /dev/pts /dev/shm /var/log /mnt/cache
+    mount -t devpts devpts /dev/pts 2>/dev/null
+    [ -e /dev/ptmx ] || mknod /dev/ptmx c 5 2
+    chmod 666 /dev/ptmx 2>/dev/null
+    ifconfig lo 127.0.0.1 up 2>/dev/null
+    # LAN GPIO init from stock /system/bin/eth0_setup: pins 31/32/34 enable the ethernet PHY
+    for p in \
+      '-w=31:0 0 1 0 1 1 0' \
+      '-w=32:0 0 0 0 1 1 0' \
+      '-w=34:0 0 1 0 1 1 0'; do
+        echo "$p" > /sys/devices/virtual/misc/mtgpio/pin 2>/dev/null
+    done
+    sleep 5
+    # Keep a diagnostic log on the cache partition (p17), readable after reboot
+    mount -t ext4 /dev/mmcblk0p17 /mnt/cache 2>/dev/null
+    if mount | grep -q ' /mnt/cache '; then
+      NETLOG=/mnt/cache/hub-net.log
+    fi
+    {
+      echo "=== $(date '+%F %T') ==="
+      echo "--- cmdline ---"; cat /proc/cmdline
+      echo "--- usb devices ---"; for d in /sys/bus/usb/devices/*; do echo "$d: $(cat $d/idVendor 2>/dev/null):$(cat $d/idProduct 2>/dev/null) $(cat $d/product 2>/dev/null)"; done
+      echo "--- platform usb ---"; ls /sys/devices/platform/ | grep -i usb
+      echo "--- mt_usb ---"; ls /sys/devices/platform/mt_usb 2>/dev/null | tr '\n' ' '; echo
+      for f in cmode portmode is_host saving; do echo "$f=$(cat /sys/devices/platform/mt_usb/$f 2>/dev/null)"; done
+      echo "--- usb drivers ---"; ls /sys/bus/usb/drivers 2>/dev/null | tr '\n' ' '; echo
+      echo "--- drivers asix/usbnet/cdc ---"; ls /sys/bus/usb/drivers/ | grep -iE 'asix|usbnet|cdc|rndis'
+      echo "--- dmesg usb/eth ---"; dmesg | grep -iE 'usb|musb|eth|phy|asix|cdc|otg' | tail -80
+      echo "--- ifconfig -a ---"
+      ifconfig -a
+      ls /sys/class/net
+    } >> "$NETLOG" 2>&1
+    # The ASIX USB NIC enumerates only after MUSB switches to host mode (~7 s);
+    # wait for eth0 instead of racing it right after the fixed 5 s sleep.
+    n=0
+    while [ ! -e /sys/class/net/eth0 ] && [ "$n" -lt 25 ]; do
+      n=$((n+1))
+      sleep 1
+    done
+    {
+      echo "--- wait eth0: ${n}s, net: $(ls /sys/class/net 2>/dev/null | tr '\n' ' ')"
+      echo "--- dmesg usb/eth after wait ---"
+      dmesg | grep -iE 'usb|musb|eth|phy|asix|cdc|otg' | tail -60
+      echo "--- ifconfig before up ---"
+      ifconfig -a
+    } >> "$NETLOG" 2>&1
+    # Same commands as stock lan_mode.sh
+    ifconfig eth0 192.168.10.80 netmask 255.255.255.0 up 2>>"$NETLOG"
+    route add default gw 192.168.10.1 dev eth0 2>>"$NETLOG"
+    {
+      echo "--- after up ---"
+      ifconfig -a
+      route -n
+    } >> "$NETLOG" 2>&1
+    # local root shell over LAN; 2323 is reachable only from the connected PC
+    telnetd -l /bin/sh -p 2323
+    /usr/bin/cpu_thermal.sh start
+    ;;
+  stop)
+    /usr/bin/cpu_thermal.sh stop
+    ;;
+esac
