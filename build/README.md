@@ -2,21 +2,20 @@
 
 ## Текущее состояние
 
-Последний **проверенный на хабе** образ — **№5**: стоковое ядро Linux 3.10.48 +
-initramfs без Wi-Fi. Он поднимает `eth0` (`192.168.10.80/24`) и даёт root-шелл
-по telnet на порту `2323`.
+Последний **проверенный на хабе** образ — **№7**: стоковое ядро Linux 3.10.48 +
+воспроизводимая сборка Buildroot 2026.11. В образе есть `S20platform`
+(ro `/system` с p16, `/dev/__properties__`, узлы WMT), `S45wifi` (запуск
+`wmt_loader`/`6620_launcher`, `wlan0`, `wpa_supplicant`, `udhcpc`) и `wifictl`.
+Образ прошит через SP Flash Tool и проверен на живом хабе, включая
+автоматический запуск WMT/Wi-Fi и перезагрузку. Образ №6 также прошивался, но
+выявил проблему: `/mnt/cache` имеет права `0770`, а `wpa_supplicant` работает
+под UID 1010; в №7 `S45wifi` добавляет `chmod o+x /mnt/cache`.
 
-Собран **образ №6** (воспроизводимая сборка Buildroot 2026.11): добавлены
-`S20platform` (ro `/system` с p16, `/dev/__properties__`, узлы WMT),
-`S45wifi` (запуск `wmt_loader`/`6620_launcher`, `wlan0`, `wpa_supplicant`,
-`udhcpc`) и `wifictl`. **Образ №6 ещё не прошит на хаб**; после прошивки
-требуется проверка автоматического запуска WMT/Wi-Fi и полного ребута.
+Контрольные суммы текущих артефактов (`out/SHA256SUMS`, образ №7):
 
-Контрольные суммы текущих артефактов (`out/SHA256SUMS`):
-
-- `out/rootfs.cpio.gz` — `15770fef49fa06848ab47b6b56ec6d5586d3d5f31dc56fafa08892a6a9d86524`
-- `out/ramdisk-mt6732-linux.img` — `14c555d218ba9d07cc7d61d8ecb259772a2bd2a1dff215c0cb3a454e28f29edf`
-- `out/boot-mt6732-linux.img` — `2284d29668fe6f64c0fa3fd97d357d40d003cdae3b3dbf9bd0b4263f5c3de75b`
+- `out/rootfs.cpio.gz` — `486fd4b805713a785e7b8788be5b2e0e9ad178e03ce998ab7e725bf26891000a`
+- `out/ramdisk-mt6732-linux.img` — `048779c871c3d5f94bc921e0b210ebbe85883c04db1d95186263a1775668378c`
+- `out/boot-mt6732-linux.img` — `2b482399df1d4cbcfa1be26c1d3326eae3f89c4661404fd835e531fa981972d6`
 - `out/spflash/boot.img` — совпадает с `out/boot-mt6732-linux.img`
 
 Штатный `boot.img` сохранён для отката: `stock/partitions/07_boot.img` и
@@ -99,7 +98,8 @@ CLEAN=1 ./build/build_image.sh
   `/dev/ptmx` для `wpa_supplicant` (сбрасывает UID до 1010). Лог —
   `/mnt/cache/hub-platform.log`.
 - `/etc/init.d/S45wifi`: создаёт `/mnt/cache/wifi/wpa_supplicant.conf` при
-  отсутствии, один раз за загрузку (и только если нет `wlan0`) запускает
+  отсутствии или пустом файле, даёт UID 1010 право прохода через `/mnt/cache`
+  (`chmod o+x`), один раз за загрузку (и только если нет `wlan0`) запускает
   `wmt_loader`, резидентный `6620_launcher -p /system/etc/firmware/` и
   `echo 1 > /dev/wmtWifi`; затем поднимает `wlan0`, запускает стоковый
   `wpa_supplicant -iwlan0 -Dnl80211` с control-сокетом
@@ -138,10 +138,21 @@ CLEAN=1 ./build/build_image.sh
   сетей через `wifictl`/`wpactl` (`PING`→`PONG`, `STATUS`, `SCAN`→`OK`,
   `SCAN_RESULTS`). Повторная инициализация WMT при уже существующем `wlan0`
   привела к сбросу платы, поэтому в `S45wifi` она запрещена.
-- Ещё **не проверялось** на живом Linux: автоматический запуск `S20platform`/
-  `S45wifi` из образа №6 после прошивки и холодной перезагрузки, полное
-  подключение WPA2 и получение IP по DHCP (нет тестовых учётных данных),
-  Zigbee/Z-Wave, LVGL/framebuffer, камера, полный ребут-тест всех подсистем.
+- Образ №7 прошит через SP Flash Tool v5.1744 (только `boot`) и проверен на
+  живом хабе:
+  - холодная загрузка: `/usr/lib/os-release` содержит `VERSION=2026.11`,
+    `eth0` получает `192.168.10.80/24`, telnet-шелл работает на `:2323`;
+  - `S20platform` автоматически монтирует p16 ro в `/system`, создаёт
+    `/dev/__properties__` (128 КиБ) и WMT-узлы;
+  - `S45wifi` автоматически запускает `wmt_loader` (`rc=0`), `6620_launcher`,
+    `echo 1 > /dev/wmtWifi`, создаёт `wlan0`, запускает `wpa_supplicant`
+    (UID 1010, control-сокет `/run/wpa_supplicant/wlan0`) и `udhcpc`;
+  - `wifictl STATUS`, `SCAN` и `SCAN_RESULTS` работают (получен список WPA2-сетей);
+  - после перезагрузки (проверено с правами `/mnt/cache` `0770` до запуска
+    `S45wifi`) система снова автоматически поднимает WMT/Wi-Fi, `eth0` работает.
+- Ещё **не проверялось** на живом Linux: полное подключение WPA2 и получение IP
+  по DHCP (нет тестовых учётных данных), Zigbee/Z-Wave, LVGL/framebuffer, камера,
+  полный ребут-тест всех подсистем.
 
 ## Прошивка и откат
 

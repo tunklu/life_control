@@ -136,9 +136,11 @@ start() {
 
 	mkdir -p "$WIFI_DIR" "$WPA_CTRL"
 	# wpa_supplicant drops to UID 1010; SAVE_CONFIG writes the config through
-	# that UID, and the control socket lives in the 0777 directory.
+	# that UID.  The stock cache root (p17) is 0770, so allow that UID to
+	# traverse /mnt/cache as well as the 0777 wifi/control directories.
+	chmod o+x /mnt/cache 2>/dev/null
 	chmod 777 "$WIFI_DIR" "$WPA_CTRL"
-	if [ ! -f "$WIFI_CONF" ]; then
+	if [ ! -s "$WIFI_CONF" ]; then
 		write_default_config
 		log "created default $WIFI_CONF"
 	fi
