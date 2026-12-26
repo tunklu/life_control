@@ -1,0 +1,63 @@
+# Buildroot-конфигурация MCLH-01
+
+## Зафиксированные версии
+
+- **Buildroot 2026.11**:
+  <https://buildroot.org/downloads/buildroot-2026.11.tar.xz>,
+  SHA256 `55ca95e9c864403ebd87e346110a68d8c079644e9922cd886872674e4797d616`.
+- **Внешний тулчейн Bootlin** `armv7-eabihf--musl--stable-2026.08-1`:
+  <https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--musl--stable-2026.08-1.tar.xz>,
+  SHA256 `9147bafae4aa272321a3c6440d04d83b7e23411b2d344f875541d84c4444ba9b`.
+  Версия выбирается в `mt6732_hub_defconfig` опцией
+  `BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_ARMV7_EABIHF_MUSL_STABLE=y` и проверяется
+  штатным hash-файлом Buildroot.
+- BusyBox и остальные пакеты скачиваются Buildroot по закреплённым в самой
+  Buildroot версиям и SHA256. Кэш исходников — `work/br/dl` (не коммитится).
+
+## Состав каталога
+
+- `mt6732_hub_defconfig` — конфигурация платы; `BR2_ROOTFS_OVERLAY` и
+  `BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES` используют только относительные
+  пути `board/mclh01/...`.
+- `busybox.fragment` — дополнения к BusyBox (`telnetd`, `taskset` и т.п.).
+- `overlay/` — `/init`, init-скрипты `S00hub`, `S20platform`, `S45wifi` и
+  пользовательские утилиты (`cpu_thermal.sh`, `cpu_test.sh`).
+- `../tools/wifictl.c` — исходник статической ARM-утилиты для управления
+  `wpa_supplicant` через UNIX-сокет.
+
+## Сборка
+
+Из корня репозитория одной командой:
+
+```sh
+CLEAN=1 ./build/build_image.sh
+```
+
+Скрипт:
+
+1. скачивает/проверяет по SHA256 архив Buildroot в `work/br` и распаковывает его;
+2. копирует `buildroot/overlay`, `busybox.fragment` и `mt6732_hub_defconfig` в
+   `work/br/buildroot-2026.11/board/mclh01` и `configs/`;
+3. собирает внешний тулчейн, компилирует `wifictl` в `overlay/usr/bin/wifictl`
+   и собирает rootfs с `BR2_REPRODUCIBLE=y`;
+4. упаковывает `rootfs.cpio.gz` в MTK-заголовок `ROOTFS`, собирает
+   `boot-mt6732-linux.img` со стоковым ядром через `build/mkboot.py` и пишет
+   `out/SHA256SUMS` и `out/spflash/boot.img`.
+
+Все загрузки и промежуточные файлы находятся в `work/`; `/tmp` не
+используется. Для сборки нужны сеть (при пустом кэше) и стандартные
+инструменты хоста (GCC, make, rsync, cpio, gzip, Python 3, curl, tar).
+
+## Воспроизводимость
+
+- `SOURCE_DATE_EPOCH=1575415304` (2019-12-04 00:41:44 UTC) фиксируется в
+  `build/build_image.sh`.
+- В `mt6732_hub_defconfig` включён `BR2_REPRODUCIBLE=y`: Buildroot
+  нормализует mtime, владельцев, порядок файлов и gzip (`gzip -n`).
+- `BR2_LOCALVERSION=` передаётся в каждый вызов `make`, чтобы версия в
+  `/usr/lib/os-release` и бинарниках была ровно `2026.11` и не зависела от
+  состояния git-репозитория вокруг Buildroot.
+- `LC_ALL=C`, `TZ=UTC`; `wifictl` собирается с `-s` и
+  `-Wl,--build-id=none`.
+- Проверено двумя последовательными сборками с `CLEAN=1`: SHA256 всех
+  артефактов `out/SHA256SUMS` совпадают побайтно.

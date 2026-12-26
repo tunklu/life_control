@@ -1,0 +1,97 @@
+#!/bin/sh
+# Prepare stock system partition and Android/MediaTek runtime prerequisites.
+#
+# The stock system partition (p16) is kept read-only and mounted at /system:
+# Android bionic has /system/bin/linker hardcoded and WMT/Wi-Fi binaries,
+# firmware and libraries live only there.  Everything here is volatile except
+# logs on the cache partition (p17).
+
+CACHE_LOG=/mnt/cache/hub-platform.log
+
+log() {
+	[ -n "$LOG" ] && echo "$(date '+%F %T') $*" >> "$LOG" 2>/dev/null
+}
+
+set_log() {
+	LOG="$CACHE_LOG"
+	if ! grep -q ' /mnt/cache ' /proc/mounts 2>/dev/null; then
+		mkdir -p /mnt/cache
+		mount -t ext4 /dev/mmcblk0p17 /mnt/cache 2>/dev/null
+	fi
+	if ! grep -q ' /mnt/cache ' /proc/mounts 2>/dev/null; then
+		LOG=/var/log/hub-platform.log
+	fi
+}
+
+start() {
+	set_log
+	log "=== platform init ==="
+
+	mkdir -p /system /mnt/cache /run
+	# Stock 6620_launcher and kernel firmware loader use relative paths
+	# (etc/firmware, etc/fmr/...) with cwd=/ in stock Android, where /etc is a
+	# symlink to /system/etc.  Mirror just those subtrees here.
+	ln -sfn /system/etc/firmware /etc/firmware
+	ln -sfn /system/etc/fmr /etc/fmr
+
+	if [ -b /dev/mmcblk0p16 ] && ! grep -q ' /system ' /proc/mounts 2>/dev/null; then
+		mount -t ext4 -o ro /dev/mmcblk0p16 /system 2>>"$LOG"
+	fi
+	if grep -q ' /system ' /proc/mounts 2>/dev/null; then
+		log "mounted /system: $(grep ' /system ' /proc/mounts)"
+	else
+		log "ERROR: /system (mmcblk0p16) is not mounted"
+	fi
+
+	# Stock Android 4.4 bionic reads this shared property area before main().
+	# An otherwise zeroed 128 KiB file with the expected 16-byte header is
+	# sufficient; without it stock binaries abort during startup.
+	if [ "$(wc -c < /dev/__properties__ 2>/dev/null)" != "131072" ]; then
+		dd if=/dev/zero of=/dev/__properties__ bs=1024 count=128 2>/dev/null
+		printf '\024\000\000\000\000\000\000\000PROP\253\320\156\374' | \
+			dd of=/dev/__properties__ bs=1 conv=notrunc 2>/dev/null
+		chmod 644 /dev/__properties__
+		log "created /dev/__properties__"
+	fi
+
+	# WMT/STP character devices from init.project.rc.  The host driver creates
+	# the misc device itself, but the STP/Wi-Fi nodes are created by Android
+	# init and therefore must be created here too.
+	[ -e /dev/wmtdetect ] || /sbin/mdev -s 2>/dev/null
+	[ -e /dev/wmtdetect ] || mknod /dev/wmtdetect c 154 0 2>/dev/null
+	[ -e /dev/stpwmt ]  || mknod /dev/stpwmt  c 190 0 2>/dev/null
+	[ -e /dev/stpgps ]  || mknod /dev/stpgps  c 191 0 2>/dev/null
+	[ -e /dev/stpbt ]   || mknod /dev/stpbt   c 192 0 2>/dev/null
+	[ -e /dev/wmtWifi ] || mknod /dev/wmtWifi c 153 0 2>/dev/null
+	chmod 660 /dev/stpwmt /dev/stpgps /dev/stpbt /dev/wmtWifi 2>/dev/null
+
+	# Stock wpa_supplicant drops privileges to Android AID_WIFI (1010) and
+	# still needs these character devices.
+	chmod 666 /dev/random /dev/urandom /dev/null /dev/tty /dev/ptmx 2>/dev/null
+
+	log "system=$( [ -x /system/bin/wmt_loader ] && echo ok || echo missing )" \
+	    "properties=$(wc -c < /dev/__properties__ 2>/dev/null)" \
+	    "wmtdetect=$(ls -l /dev/wmtdetect 2>/dev/null)" \
+	    "wmtWifi=$(ls -l /dev/wmtWifi 2>/dev/null)"
+}
+
+stop() {
+	:
+}
+
+case "$1" in
+	start)
+		start
+		;;
+	stop)
+		stop
+		;;
+	restart)
+		stop
+		start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}"
+		exit 1
+		;;
+esac

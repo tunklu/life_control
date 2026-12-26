@@ -1,0 +1,207 @@
+#!/bin/sh
+# MTK WMT/Wi-Fi startup using stock p16 binaries (wmt_loader + 6620_launcher).
+#
+# Creates wlan0, starts stock wpa_supplicant with a persistent config on the
+# cache partition (p17) and runs udhcpc on wlan0.  The config can contain normal
+# wpa_supplicant network blocks; wlan0 comes up even when no network is set.
+
+WIFI_DIR=/mnt/cache/wifi
+WIFI_CONF=$WIFI_DIR/wpa_supplicant.conf
+WPA_CTRL=/run/wpa_supplicant
+PID_DIR=/run
+WMT_MARK=$PID_DIR/wmt_initialized
+
+log() {
+	[ -n "$LOG" ] && echo "$(date '+%F %T') $*" >> "$LOG" 2>/dev/null
+}
+
+set_log() {
+	LOG=/mnt/cache/wifi.log
+	if ! grep -q ' /mnt/cache ' /proc/mounts 2>/dev/null; then
+		mkdir -p /mnt/cache
+		mount -t ext4 /dev/mmcblk0p17 /mnt/cache 2>/dev/null
+	fi
+	if ! grep -q ' /mnt/cache ' /proc/mounts 2>/dev/null; then
+		LOG=/var/log/wifi.log
+	fi
+}
+
+stop_clients() {
+	killall udhcpc 2>/dev/null
+	killall wpa_supplicant 2>/dev/null
+	rm -f "$PID_DIR/wpa_supplicant.pid" "$PID_DIR/udhcpc-wlan0.pid" \
+	      "$WPA_CTRL/wlan0" 2>/dev/null
+}
+
+write_default_config() {
+	cat > "$WIFI_CONF" <<'EOF'
+# Persistent Wi-Fi configuration for MCLH-01 Linux.
+# Add one or more network blocks (for example with wifictl) and save, or edit
+# this file and run /etc/init.d/S45wifi restart:
+#
+# network={
+#     ssid="YourSSID"
+#     psk="YourPassword"
+#     key_mgmt=WPA-PSK
+# }
+ctrl_interface=/run/wpa_supplicant
+update_config=1
+EOF
+}
+
+ensure_wlan0() {
+	if [ -e /sys/class/net/wlan0 ]; then
+		log "wlan0 already present; skipping WMT re-init"
+		return 0
+	fi
+
+	# wmt_loader initialises the in-kernel WMT/STP/WLAN drivers once per boot.
+	# Re-running it after they are already registered can crash/reset the board,
+	# so guard it with a marker in tmpfs /run.
+	if [ ! -e "$WMT_MARK" ]; then
+		if [ ! -e /dev/wmtdetect ]; then
+			/sbin/mdev -s 2>/dev/null
+			[ -e /dev/wmtdetect ] || mknod /dev/wmtdetect c 154 0 2>/dev/null
+		fi
+		cd /
+		/system/bin/wmt_loader >>"$LOG" 2>&1
+		wmt_rc=$?
+		log "wmt_loader rc=$wmt_rc"
+		if [ "$wmt_rc" != 0 ]; then
+			log "ERROR: wmt_loader failed"
+			return 1
+		fi
+		: > "$WMT_MARK"
+	else
+		log "WMT drivers already initialised; skipping wmt_loader"
+	fi
+
+	# Resident WMT firmware/STP daemon.  Firmware and WMT.cfg are in p16.
+	if pidof 6620_launcher >/dev/null 2>&1; then
+		wmt_pid=$(pidof 6620_launcher)
+		log "6620_launcher already running pid=$wmt_pid"
+	else
+		cd /
+		/system/bin/6620_launcher -p /system/etc/firmware/ >>"$LOG" 2>&1 &
+		wmt_pid=$!
+	fi
+	echo "$wmt_pid" > "$PID_DIR/6620_launcher.pid"
+
+	# Wait until 6620_launcher has opened /dev/stpwmt before enabling Wi-Fi.
+	n=0
+	while [ "$n" -lt 15 ]; do
+		if ! kill -0 "$wmt_pid" 2>/dev/null; then
+			log "ERROR: 6620_launcher exited early"
+			break
+		fi
+		if ls -l "/proc/$wmt_pid/fd" 2>/dev/null | grep -q stpwmt; then
+			break
+		fi
+		n=$((n + 1))
+		sleep 1
+	done
+	log "6620_launcher pid=$wmt_pid stpwmt_wait=${n}s"
+
+	# Trigger WMT Wi-Fi firmware download and wlan0 creation.
+	( echo 1 > /dev/wmtWifi ) >>"$LOG" 2>&1
+	log "wmtWifi enable rc=$?"
+
+	n=0
+	while [ ! -e /sys/class/net/wlan0 ] && [ "$n" -lt 20 ]; do
+		n=$((n + 1))
+		sleep 1
+	done
+	if [ ! -e /sys/class/net/wlan0 ]; then
+		# Firmware download may take longer on the first attempt; retry once.
+		sleep 2
+		( echo 1 > /dev/wmtWifi ) >>"$LOG" 2>&1
+		n=0
+		while [ ! -e /sys/class/net/wlan0 ] && [ "$n" -lt 10 ]; do
+			n=$((n + 1))
+			sleep 1
+		done
+	fi
+	if [ ! -e /sys/class/net/wlan0 ]; then
+		log "ERROR: wlan0 did not appear"
+		dmesg | grep -iE 'wmt|wifi|wlan|consys|stp' | tail -40 >>"$LOG" 2>&1
+		return 1
+	fi
+	log "wlan0 appeared after ${n}s"
+	return 0
+}
+
+start() {
+	set_log
+	log "=== wifi init ==="
+
+	mkdir -p "$WIFI_DIR" "$WPA_CTRL"
+	# wpa_supplicant drops to UID 1010; SAVE_CONFIG writes the config through
+	# that UID, and the control socket lives in the 0777 directory.
+	chmod 777 "$WIFI_DIR" "$WPA_CTRL"
+	if [ ! -f "$WIFI_CONF" ]; then
+		write_default_config
+		log "created default $WIFI_CONF"
+	fi
+	chmod 666 "$WIFI_CONF"
+
+	if [ ! -x /system/bin/wmt_loader ] || [ ! -x /system/bin/6620_launcher ]; then
+		log "ERROR: stock /system is not mounted or WMT binaries are missing"
+		return 1
+	fi
+
+	# Only user-space Wi-Fi clients are restarted; the WMT firmware/driver is
+	# left alone once loaded.
+	stop_clients
+	sleep 1
+
+	ensure_wlan0 || return 1
+	ifconfig wlan0 up >>"$LOG" 2>&1
+
+	rm -f "$WPA_CTRL/wlan0"
+	/system/bin/wpa_supplicant -iwlan0 -Dnl80211 \
+		-c"$WIFI_CONF" -O"$WPA_CTRL" >>"$LOG" 2>&1 &
+	wpa_pid=$!
+	echo "$wpa_pid" > "$PID_DIR/wpa_supplicant.pid"
+
+	n=0
+	while [ ! -S "$WPA_CTRL/wlan0" ] && [ "$n" -lt 10 ]; do
+		n=$((n + 1))
+		sleep 1
+	done
+	if kill -0 "$wpa_pid" 2>/dev/null && [ -S "$WPA_CTRL/wlan0" ]; then
+		log "wpa_supplicant pid=$wpa_pid ctrl=$WPA_CTRL/wlan0"
+	else
+		log "ERROR: wpa_supplicant failed to start (pid=$wpa_pid)"
+		return 1
+	fi
+
+	# Background DHCP client.  With no network/association it keeps retrying;
+	# once wpa_supplicant associates it obtains a lease automatically.
+	/sbin/udhcpc -i wlan0 -b -A 10 -p "$PID_DIR/udhcpc-wlan0.pid" \
+		>>"$LOG" 2>&1 &
+	log "udhcpc started"
+}
+
+stop() {
+	set_log
+	stop_clients
+	log "wifi clients stopped (WMT driver left running)"
+}
+
+case "$1" in
+	start)
+		start
+		;;
+	stop)
+		stop
+		;;
+	restart)
+		stop
+		sleep 1
+		start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}"
+		exit 1
+		;;
+esac

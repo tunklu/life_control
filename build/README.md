@@ -2,15 +2,21 @@
 
 ## Текущее состояние
 
-Рабочий образ — **№5**: стоковое ядро Linux 3.10.48 + новый initramfs, прошит в
-раздел `boot` (p7) и **проверен на живом хабе**. Он загружается, поднимает `eth0`
-(`192.168.10.80/24`) и даёт root-шелл по telnet на порту `2323`.
+Последний **проверенный на хабе** образ — **№5**: стоковое ядро Linux 3.10.48 +
+initramfs без Wi-Fi. Он поднимает `eth0` (`192.168.10.80/24`) и даёт root-шелл
+по telnet на порту `2323`.
+
+Собран **образ №6** (воспроизводимая сборка Buildroot 2026.11): добавлены
+`S20platform` (ro `/system` с p16, `/dev/__properties__`, узлы WMT),
+`S45wifi` (запуск `wmt_loader`/`6620_launcher`, `wlan0`, `wpa_supplicant`,
+`udhcpc`) и `wifictl`. **Образ №6 ещё не прошит на хаб**; после прошивки
+требуется проверка автоматического запуска WMT/Wi-Fi и полного ребута.
 
 Контрольные суммы текущих артефактов (`out/SHA256SUMS`):
 
-- `out/rootfs.cpio.gz` — `616d43f9…ab239`
-- `out/ramdisk-mt6732-linux.img` — `096944c9…aa029`
-- `out/boot-mt6732-linux.img` — `5750afaf…848e4a`
+- `out/rootfs.cpio.gz` — `15770fef49fa06848ab47b6b56ec6d5586d3d5f31dc56fafa08892a6a9d86524`
+- `out/ramdisk-mt6732-linux.img` — `14c555d218ba9d07cc7d61d8ecb259772a2bd2a1dff215c0cb3a454e28f29edf`
+- `out/boot-mt6732-linux.img` — `2284d29668fe6f64c0fa3fd97d357d40d003cdae3b3dbf9bd0b4263f5c3de75b`
 - `out/spflash/boot.img` — совпадает с `out/boot-mt6732-linux.img`
 
 Штатный `boot.img` сохранён для отката: `stock/partitions/07_boot.img` и
@@ -35,52 +41,44 @@ Buildroot 2026.11, внешний тулчейн Bootlin `armv7-eabihf--musl--st
 BusyBox init, статическая таблица `/dev` + mdev, rootfs = initramfs (`cpio.gz`).
 
 Исходники конфигурации: `buildroot/mt6732_hub_defconfig`, `buildroot/busybox.fragment`,
-`buildroot/overlay/`.
+`buildroot/overlay/`, `tools/wifictl.c`.
 
-Сборка выполняется вне `/tmp` (локальный каталог `work/` не коммитится). Пример:
+Сборка одной командой из корня репозитория (загрузки и промежуточные файлы
+остаются в `work/`, `/tmp` не используется):
 
 ```sh
-mkdir -p work/br
-tar -xf /path/to/buildroot-2026.11.tar.xz -C work/br
-cp buildroot/mt6732_hub_defconfig work/br/buildroot-2026.11/configs/
-cd work/br/buildroot-2026.11
-env -u LD_LIBRARY_PATH make O="$PWD/../out" mt6732_hub_defconfig
-env -u LD_LIBRARY_PATH make O="$PWD/../out" -j"$(nproc)"
+CLEAN=1 ./build/build_image.sh
 ```
 
-Результат сборки: `work/br/out/images/rootfs.cpio.gz`; в рабочем дереве он
-скопирован как `out/rootfs.cpio.gz`.
+Скрипт скачивает/проверяет по SHA256 Buildroot и кэширует исходники в
+`work/br/dl`, собирает тулчейн, компилирует `wifictl`, собирает rootfs, упаковывает
+его в MTK-заголовок `ROOTFS`, собирает `boot`-образ со стоковым ядром через
+`build/mkboot.py` и записывает `out/SHA256SUMS` и `out/spflash/boot.img`.
+Подробности и закреплённые SHA256 — в `buildroot/README`.
 
-Важно: в `buildroot/mt6732_hub_defconfig` путь
-`BR2_ROOTFS_OVERLAY="/home/vinogr/dev/other/smart_zeegbee/buildroot/overlay"`
-пока абсолютный. При переносе репозитория в другой каталог его нужно поправить
-(или перейти на относительный путь/переменную). Автоматический
-`build/build_image.sh`, который делает весь цикл одной командой, ещё не добавлен
-(см. задачу T0.1 в `tasks.md`).
+### Воспроизводимость
+
+- `SOURCE_DATE_EPOCH=1575415304` (2019-12-04 00:41:44 UTC), `LC_ALL=C`, `TZ=UTC`.
+- `BR2_REPRODUCIBLE=y` в defconfig; `BR2_LOCALVERSION=` передаётся в каждый
+  вызов `make`, поэтому `/usr/lib/os-release` содержит `VERSION=2026.11` без
+  git-суффикса.
+- Проверено двумя последовательными сборками с `CLEAN=1`: SHA256 всех
+  артефактов в `out/SHA256SUMS` совпали побайтно.
 
 ### Упаковка ramdisk и boot-образа
 
-Текущий ручной порядок:
-
-1. Обернуть `out/rootfs.cpio.gz` в MTK-заголовок `ROOTFS` (сигнатура
-   `88 16 88 58`, LE-размер payload, строка `ROOTFS` со смещения 8, нулевое
-   заполнение заголовка; как в стоковой `stock-ramdisk.cpio.gz`) →
+1. `out/rootfs.cpio.gz` оборачивается в MTK-заголовок `ROOTFS` (512 байт:
+   сигнатура `88 16 88 58`, LE-размер payload, строка `ROOTFS` со смещения 8) →
    `out/ramdisk-mt6732-linux.img`.
-2. Собрать boot-образ со стоковым ядром:
+2. `python3 build/mkboot.py stock/partitions/07_boot.img \
+   out/ramdisk-mt6732-linux.img out/boot-mt6732-linux.img` сохраняет ядро и
+   заголовок стокового `boot.img`, подменяет ramdisk и дополняет образ до
+   размера раздела 16 МБ (проверено: при подстановке штатной ramdisk результат
+   побайтно равен `stock/partitions/07_boot.img`).
 
-```sh
-python3 build/mkboot.py stock/partitions/07_boot.img \
-  out/ramdisk-mt6732-linux.img out/boot-mt6732-linux.img
-```
-
-`build/mkboot.py` сохраняет ядро и заголовок стокового `boot.img`, подменяет
-ramdisk и дополняет образ до размера раздела 16 МБ.
-
-Проверено: при подстановке штатной ramdisk скрипт даёт файл, побайтно равный
-штатному `stock/partitions/07_boot.img`; ядро в `out/boot-mt6732-linux.img`
-побайтно совпадает со стоковым. Размер boot-раздела 16 МБ, поэтому прошивки
-Wi-Fi (13 МБ в gzip) в ramdisk не включены — их можно положить позже на отдельный
-раздел/смонтировать stock system.
+Размер boot-раздела 16 МБ, поэтому прошивки Wi-Fi (13 МБ в gzip) в ramdisk не
+включены: бинарники и firmware WMT используются со стокового раздела `system`
+(p16), смонтированного только для чтения.
 
 ## Что делает система при загрузке
 
@@ -92,6 +90,26 @@ Wi-Fi (13 МБ в gzip) в ramdisk не включены — их можно п�
   (до 25 с) после переключения MUSB в host mode, поднимает `eth0`
   `192.168.10.80/24` со шлюзом `192.168.10.1`, запускает
   `telnetd -l /bin/sh -p 2323` и `/usr/bin/cpu_thermal.sh`.
+- `/etc/init.d/S20platform`: монтирует p16 (`/dev/mmcblk0p16`) только для чтения
+  в `/system`, создаёт симлинки `/etc/firmware` и `/etc/fmr` на `/system/etc/...`
+  (стоковый `6620_launcher` работает с относительными путями от `/`), создаёт
+  `/dev/__properties__` (128 КиБ с сигнатурой `PROP`) и узлы
+  `/dev/wmtdetect`, `/dev/stpwmt`, `/dev/stpgps`, `/dev/stpbt`, `/dev/wmtWifi`,
+  выставляет права на `/dev/random`, `/dev/urandom`, `/dev/null`, `/dev/tty`,
+  `/dev/ptmx` для `wpa_supplicant` (сбрасывает UID до 1010). Лог —
+  `/mnt/cache/hub-platform.log`.
+- `/etc/init.d/S45wifi`: создаёт `/mnt/cache/wifi/wpa_supplicant.conf` при
+  отсутствии, один раз за загрузку (и только если нет `wlan0`) запускает
+  `wmt_loader`, резидентный `6620_launcher -p /system/etc/firmware/` и
+  `echo 1 > /dev/wmtWifi`; затем поднимает `wlan0`, запускает стоковый
+  `wpa_supplicant -iwlan0 -Dnl80211` с control-сокетом
+  `/run/wpa_supplicant/wlan0` и `udhcpc -i wlan0 -b -A 10`. Повторный запуск
+  WMT при существующем `wlan0` не выполняется; `stop`/`restart` управляют только
+  `wpa_supplicant` и `udhcpc`. Лог — `/mnt/cache/wifi.log`.
+- `/usr/bin/wifictl`: статическая ARM-утилита для управления `wpa_supplicant`
+  через UNIX `SOCK_DGRAM` (штатный `wpa_cli` к сокету не подключается):
+  `wifictl STATUS`, `wifictl SCAN`, `wifictl SCAN_RESULTS`,
+  `wifictl ADD_NETWORK` / `SET_NETWORK` / `ENABLE_NETWORK`.
 - `/usr/bin/cpu_thermal.sh`: выключает kernel HPS (`/proc/hps/enabled=0`), держит
   ядра 0–3 онлайн, каждые 10 с пишет температуры/частоты в
   `/var/log/hub-monitor.log`; при максимальной температуре >=75°C ставит max
@@ -101,7 +119,8 @@ Wi-Fi (13 МБ в gzip) в ramdisk не включены — их можно п�
 ## Проверка
 
 - Собранный ARM-бинарь BusyBox проверен в chroot на самом хабе: `BUSYBOX_RUNS`.
-- Синтаксис `/init`, `S00hub`, `cpu_thermal.sh`, `cpu_test.sh` проверен busybox `sh -n`.
+- Синтаксис `/init`, `S00hub`, `S20platform`, `S45wifi`, `cpu_thermal.sh`,
+  `cpu_test.sh` проверен busybox `sh -n`.
 - На штатном ядре проведён тест 4 ядер под полной нагрузкой: нагрев 44→47.6°C за
   50 с, перегрева нет; подробности в `build/thermal-test.log`.
 - Образ №5 прошит и проверен на живом хабе:
@@ -112,9 +131,17 @@ Wi-Fi (13 МБ в gzip) в ramdisk не включены — их можно п�
   - `/mnt/cache/hub-net.log` пишется на p17.
 - Гонка между перечислением ASIX и настройкой сети устранена ожиданием
   `/sys/class/net/eth0` в `S00hub` (без фиксированной задержки).
-- Ещё **не проверялось** на живом Linux: WMT/Wi-Fi (`wmt_loader`,
-  `6620_launcher`, `wlan0`), Zigbee/Z-Wave, LVGL/framebuffer, камера,
-  полный ребут-тест всех подсистем.
+- WMT/Wi-Fi на живом Linux проверены **вручную** на образе №5: при
+  смонтированном ro `/system`, `/dev/__properties__` и симлинках `/etc/firmware`,
+  `/etc/fmr` запускались `wmt_loader` и `6620_launcher`, появление `wlan0` (MAC
+  `00:08:22:ec:31:38`), создание control-сокета `wpa_supplicant` и сканирование
+  сетей через `wifictl`/`wpactl` (`PING`→`PONG`, `STATUS`, `SCAN`→`OK`,
+  `SCAN_RESULTS`). Повторная инициализация WMT при уже существующем `wlan0`
+  привела к сбросу платы, поэтому в `S45wifi` она запрещена.
+- Ещё **не проверялось** на живом Linux: автоматический запуск `S20platform`/
+  `S45wifi` из образа №6 после прошивки и холодной перезагрузки, полное
+  подключение WPA2 и получение IP по DHCP (нет тестовых учётных данных),
+  Zigbee/Z-Wave, LVGL/framebuffer, камера, полный ребут-тест всех подсистем.
 
 ## Прошивка и откат
 
