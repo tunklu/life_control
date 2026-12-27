@@ -116,6 +116,8 @@ Ramdisk содержит `init.rc`, `init.mt6752.rc`, `init.project.rc`, `init.u
 - `/system/bin/6620_launcher` — в стоке запускается как
   `6620_launcher -p /system/etc/firmware/`; в строках есть `/dev/stpwmt`,
   `/dev/ttyMT2`, примеры `-d /dev/ttyMT1`, `/dev/ttyMT2`, `/dev/ttyHS2`.
+  На живом Linux-хабе (образ №7) процесс держит только fd 3 → `/dev/stpwmt`;
+  `/dev/ttyMT2` им не открыт.
 - `/system/etc/firmware/`: `WIFI_RAM_CODE_6752` (416 768 байт), `WIFI_RAM_CODE`,
   `WIFI_RAM_CODE_E6`, `WIFI_RAM_CODE_MT6628`, `WIFI_RAM_CODE_MT6630`, `WMT_SOC.cfg`
   (98 байт: `coex_wmt_ant_mode=1`, параметры GPS LNA, `co_clock_flag=0`,
@@ -149,18 +151,22 @@ Ramdisk содержит `init.rc`, `init.mt6752.rc`, `init.project.rc`, `init.u
 
 | Файл | Что делает / JNI | Устройства и примечания |
 |---|---|---|
-| `lib/libalytjni.so`, `libalytjni_2.so`, `libalytjni_4G.so`, `libalytjni3.so`, `libalytjni_orig.so`, `libalytjni_zigbee4G.so` | `Java_com_takeoff_MazeDomotics_AlytJni_*` (в `_2` — `zigbeedemo`): `openSerial`, `serialSendData`, `serialReceiveData`, `openSpi`, `openSpiSrdy`, `spiWriteRead`, `openLytRgbLed`, `openCapacitorKey` | `/dev/spidev0.1`, `/dev/lyt_spi_status`, `/dev/lyt_buttons`, `/dev/et6034a`, `/dev/lytradiopower`; строки `open beidou device`, `ttyMT0` — текст логов, путь serial задаётся вызывающим |
-| `lib/libserial-data-transmission-alyt.so` | `Java_com_takeoff_MazeDomotics_SerialDataTransmission_*`; `openSerial` вызывает `bdPoweron` | `bdPoweron`: `open("/dev/lytradiopower")` → `ioctl(fd, 0x13)` → `close`; `0x13` в драйвере = GPIO92=1 |
-| `lib/libserial-data-transmission2.so` | `Java_com_gpsstandard_mazezwave_SerialDataTransmission_*` | `/dev/mcu` — на живом хабе отсутствует |
-| `lib/libserial-data-transmissio.so` | `Java_com_takeoff_MazeDomotics_SerialDataTransmission_*` | `/dev/tcc-uart0` — на живом хабе отсутствует |
+| `lib/libalytjni.so`, `libalytjni_2.so`, `libalytjni_4G.so`, `libalytjni3.so`, `libalytjni_orig.so`, `libalytjni_zigbee4G.so`; `vendor/lib/libalytjni_4G_debug.so` | `Java_com_takeoff_MazeDomotics_AlytJni_*` (в `_2`/`_4G_debug` — `zigbeedemo`): `openSerial`, `serialSendData`, `serialReceiveData`, `openSpi`, `openSpiSrdy`, `spiWriteRead`, `openLytRgbLed`, `openCapacitorKey` | `/dev/spidev0.1`, `/dev/lyt_spi_status`, `/dev/lyt_buttons`, `/dev/et6034a`, `/dev/lytradiopower`; путь serial задаётся вызывающим (`GetStringUTFChars`), `open(path, O_RDWR|O_NOCTTY)`, termios 115200 8N1; строки `open beidou device`, `ttyMT0` — текст логов |
+| `lib/libserial-data-transmission-alyt.so` | `Java_com_takeoff_MazeDomotics_SerialDataTransmission_*`; `openSerial(path)` настраивает termios 115200 8N1 и вызывает `bdPoweron` | `bdPoweron`: `open("/dev/lytradiopower")` → `ioctl(fd, 0x13)` → `close`; `0x13` в драйвере = GPIO92=1 |
+| `lib/libserial-data-transmission2.so` | `Java_com_gpsstandard_mazezwave_SerialDataTransmission_*` | `/dev/mcu` (`O_RDWR`, без termios) — на живом хабе отсутствует |
+| `lib/libserial-data-transmissio.so` | `Java_com_takeoff_MazeDomotics_SerialDataTransmission_*` | `/dev/tcc-uart0`, termios 115200 8N1 — на живом хабе отсутствует |
 | `lib/liblyt_gpio_control.so` | JNI-обёртка GPIO | `/dev/lyt_gpioctl` |
 | `lib/libbluetooth_relayer.so` | serial/UART helper | `/dev/ttyMT%d`, `/dev/ttyGS2` |
 | `bin/6620_launcher`, `bin/wmt_loader`, `bin/factory` | WMT/BT/FM/GPS и заводские тесты | строки `/dev/ttyMT2`, `/dev/stpwmt`, `/dev/wmtdetect`; `factory` упоминает `/dev/tty0` и др. |
 
-В APK/DEX открытым текстом не найдено ссылок на `AlytJni`/`OpenSerial`; фактические
-вызовы JNI идут из нативных библиотек/через загрузку. Библиотеки `libserial-data-transmission2.so`
-и `libserial-data-transmissio.so`, судя по строкам, относятся к альтернативным вариантам
-платы/модулей и не подтверждаются наличием устройств на живом хабе.
+В `LytCentral` (`classes.dex` из `/system/app/LytCentral.apk`) найдены вызовы
+`AlytJni.openSerial`, `SerialDataTransmission.openSerial` и весь Z-Wave-тракт
+`com.takeoff.b.*`, а также Zigbee-слой `com.takeoff.zigbeedemo.*`; разбор
+транспорта, termios и кандидатов путей — в `docs/hardware-map.md`, разделы
+1.1–1.2. Библиотеки `libserial-data-transmission2.so` и
+`libserial-data-transmissio.so` относятся к альтернативным вариантам
+платы/модулей (`/dev/mcu`, `/dev/tcc-uart0`) и не подтверждаются наличием
+устройств на живом хабе.
 
 ## 7. Пользовательские доработки 2026 года (не вендор)
 

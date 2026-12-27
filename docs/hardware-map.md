@@ -1,8 +1,9 @@
 # Карта периферии MCLH-01 (Eleps, MT6732): подтверждённые факты и гипотезы
 
-Документ фиксирует результаты этапа **T1.2** по живому хабу с образом №5 и по
-декомпиляции штатного ядра 3.10.48 / вендорских библиотек. Всё, что не проверено
-на устройстве или не доказано кодом, явно помечено как гипотеза.
+Документ фиксирует результаты этапа **T1.2** по живому хабу с образом №7 и по
+декомпиляции штатного ядра 3.10.48 / вендорских библиотек и `LytCentral`
+(2019, отдельно от доработок 2026 года). Всё, что не проверено на устройстве
+или не доказано кодом, явно помечено как гипотеза.
 
 Обозначения достоверности:
 
@@ -19,12 +20,18 @@
 Тайминг/раскладка подтверждены через `/sys/bus/platform/drivers/mtk-uart`,
 `/proc/tty/driver/mtk-uart` и `/proc/interrupts`.
 
-| Узел | Платформенное устройство / MMIO | IRQ | Live termios | Назначение / доказательства |
+| Узел | Платформенное устройство / MMIO | IRQ | Live termios (простой) | Назначение / доказательства |
 |---|---|---|---|---|
-| `/dev/ttyMT0` (204:209) | `11002000.AP_UART0` | 123 | `921600`, `cflag=0x1cb7` | Консоль ядра Linux; IRQ 123 активен (`mtk-uart`, ~702 тыс. событий). В стоковом `init.project.rc` — комментарий «for sensors»; `factory` пишет в лог про `/dev/ttyMT0`. |
-| `/dev/ttyMT1` (204:210) | `11003000.AP_UART1` | 124 | `9600`, `cflag=0xcbd` | В `init.project.rc` — «for sensors». `6620_launcher` упоминает `/dev/ttyMT1` в примере использования. Точная роль не доказана. |
-| `/dev/ttyMT2` (204:211) | `11004000.AP_UART2` | 125 | `9600`, `cflag=0xcbd` | В `init.project.rc` — «Connectivity BT/FM/GPS usage». `6620_launcher` ссылается на `/dev/ttyMT2` и `/dev/stpwmt`. Вероятно, связан с WMT/BT/FM/GPS, а не обязательно с Zigbee/Z-Wave. |
-| `/dev/ttyMT3` (204:212) | `11005000.AP_UART3` | 126 | `9600`, `cflag=0xcbd` | В стоковом `init.project.rc` не настраивается; отдельного потребителя в строках вендора не найдено. Кандидат на резервный/внешний UART. |
+| `/dev/ttyMT0` (204:209) | `11002000.AP_UART0` | 123 | `921600`, `cflag=0x1cb7` | Консоль ядра Linux (`console=ttyMT0,921600n1` в `/proc/cmdline`); IRQ 123 активен (`mtk-uart`, tx ~833680, rx 0). В стоковом `init.project.rc` — комментарий «for sensors»; `factory`/`meta_tst` упоминают порт. Вендорский Z-Wave `openSerial` для HUB_3G (fallback-ветка `com.takeoff.b.a.a`) задаёт `/dev/ttyMT0` и 115200 8N1. |
+| `/dev/ttyMT1` (204:210) | `11003000.AP_UART1` | 124 | `9600`, `cflag=0xcbd` | В `init.project.rc` — «for sensors». Вендорский Z-Wave `openSerial` для HUB_4G (`com.takeoff.b.a.a.f()`) задаёт `/dev/ttyMT1` и 115200 8N1; HUB_4G — значение по умолчанию, SDK 19 → ожидаемый путь Z-Wave. `6620_launcher` упоминает `/dev/ttyMT1` лишь в примере `-d`. |
+| `/dev/ttyMT2` (204:211) | `11004000.AP_UART2` | 125 | `9600`, `cflag=0xcbd` | В `init.project.rc` — «Connectivity BT/FM/GPS usage». `6620_launcher` имеет default `-d /dev/ttyMT2`, но на живом хабе процесс держит только `/dev/stpwmt`. Вендорский helper CC1110 `com.takeoff.MazeDomotics.a` открывает `/dev/ttyMT2` (см. 1.2). |
+| `/dev/ttyMT3` (204:212) | `11005000.AP_UART3` | 126 | `9600`, `cflag=0xcbd` | В стоковом `init.project.rc` не настраивается; потребителя в коде вендора не найдено. Кандидат на резервный/внешний UART. |
+
+Live termios в таблице снят при простое, когда порт никто не открывал (все четыре
+порта создаются mdev как `root:root 0660`, в отличие от `0666 system:system` в
+`init.project.rc`). Вендорские Z-Wave-библиотеки при `openSerial` сами переводят
+порт в **115200 8N1** (подробности в 1.1). На живом хабе `ttyMT1..3` не открыты
+ни одним процессом (`tx=0 rx=0`), а `ttyMT0` используется только консолью ядра.
 
 Дополнительно:
 
@@ -41,20 +48,140 @@
   **отсутствуют**; вероятно, это варианты других плат/модулей.
 - `libbluetooth_relayer.so` ссылается на `/dev/ttyMT%d` и `/dev/ttyGS2`.
 
-### 1.1. Кандидаты на роли Zigbee / Z-Wave / ИК
+### 1.1. Z-Wave: выбор транспорта в вендорском `LytCentral` (2019)
 
-**Доказанной привязки UART к радиомодулям нет.** Что известно:
+Разобраны `classes.dex` (`LytCentral`) и `.so` из `/system/lib`; это
+**доказательства уровня кода**, но не подтверждение реального обмена с модулем.
+Пакет `com.takeoff.datadealer.zw.*` и классы `com.takeoff.b.*` относятся к
+Z-Wave-тракту приложения.
 
-- ИК-передатчик (`/dev/ircontrol`) реализован не через UART, а bit-bang по GPIO
-  (см. раздел 6), поэтому `/dev/ttyMT*` для ИК/CC1110 искать не обязательно.
-- `ttyMT2` сильно связан со стеком MediaTek WMT (`6620_launcher`), поэтому
-  использование его как «Zigbee UART» требует проверки.
-- `ttyMT1` и `ttyMT3` — основные кандидаты на внешние последовательные модули,
-  но их скорость/протокол (ZNP, Z-Wave Serial API и т.п.) не подтверждены.
-- Имена статусных узлов `/dev/lyt_zb_prog_data`, `/dev/lyt_cc_icp_data`,
-  `/dev/lyt_cc_irq`, `/dev/lyt_spi_status` и наличие `/dev/spidev0.1` дают
-  альтернативную гипотезу: часть радиоуправления/программирования завязана на
-  SPI/GPIO, а не только на UART. Это **кандидат**, не факт.
+- `Lit/a/a/a.a` — статическое поле типа `Lit/a/a/a$a`; в `<clinit>` ему
+  присваивается `HUB_4G` (`HUB_3G` — ordinal 0, `HUB_4G` — ordinal 1).
+  Сеттера в `LytCentral` не найдено: значение по умолчанию — **HUB_4G**.
+- `com.takeoff.c.a.a.a()` создаёт `com.takeoff.b.a.c` и оборачивает его в
+  `com.takeoff.datadealer.zw.a`; менеджер `com.takeoff.b.a$a` вызывает
+  open/close/read/write через `com.takeoff.b.d`.
+- `com.takeoff.b.a.c` хранит два кандидата: поле `b` = `com.takeoff.b.a.b`
+  (пробуется первым) и поле `c` = `com.takeoff.b.a.a` (fallback). После первого
+  успешного открытия выбранный кандидат закрепляется в поле `a`.
+- В `com.takeoff.b.a.a` и `com.takeoff.b.a.b` packed-switch синтетического
+  `$1.a` отображает `HUB_3G` → 1, `HUB_4G` → 2; таблица переходов подтверждена
+  по DEX payload.
+
+| Кандидат (порядок) | Ветка `Lit/a/a/a.a` | Java-вызов → библиотека | Что делает native | Итог на MCLH-01 |
+|---|---|---|---|---|
+| `com.takeoff.b.a.b` (первый) | HUB_3G | `com.gpsstandard.mazezwave.SerialDataTransmission.openSerial()` → `libserial-data-transmission2.so` | игнорирует аргументы, `open("/dev/mcu", O_RDWR)`, без настройки termios | **fail**: `/dev/mcu` отсутствует |
+| `com.takeoff.b.a.b` (первый) | HUB_4G | `MazeDomotics.AlytJni.openSerial("")` → `libalytjni_4G.so` | путь из Java через `GetStringUTFChars`; `open(path, O_RDWR|O_NOCTTY)`; пустая строка → `ENOENT` | **fail**: пустой путь |
+| `com.takeoff.b.a.a` (fallback) | HUB_3G | `MazeDomotics.SerialDataTransmission.openSerial("/dev/ttyMT0")` → `libserial-data-transmission-alyt.so` | открывает `/dev/ttyMT0`, termios 115200 8N1, затем `bdPoweron()` → `/dev/lytradiopower` ioctl `0x13` → GPIO92=1 | не выбран при HUB_4G; `/dev/ttyMT0` занят консолью |
+| `com.takeoff.b.a.a` (fallback) | HUB_4G | `MazeDomotics.AlytJni.openSerial("/dev/ttyMT1")` → `libalytjni_4G.so` | открывает `/dev/ttyMT1`, termios 115200 8N1, `TCFLSH(TCIOFLUSH)` + `TCSETS` | **ожидаемый путь** на этом хабе (HUB_4G, SDK 19) |
+
+В `com.takeoff.b.a.a` ветки SDK: при `SDK_INT < 16` передаётся `""`, при
+`SDK_INT >= 16` — явные пути `/dev/ttyMT1` (HUB_4G) и `/dev/ttyMT0` (HUB_3G).
+Стоковый `build.prop` содержит `ro.build.version.sdk=19`, поэтому на MCLH-01
+выбираются явные пути. `com.takeoff.MazeDomotics.SerialDataTransmission`
+загружает `libserial-data-transmission-alyt.so` при SDK>=16 (иначе
+`libserial-data-transmission.so`), а `MazeDomotics.AlytJni` — `libalytjni_4G.so`
+для HUB_4G / `libalytjni.so` для HUB_3G. Таким образом, при штатном запуске
+Z-Wave-тракта кандидат `b` не откроется, а кандидат `c` откроет
+**`/dev/ttyMT1` на 115200 8N1**. Это код-уровневый вывод; фактический ответ
+модуля на `/dev/ttyMT1` ещё не снят (см. `T3.3`).
+
+#### Точные termios-настройки Z-Wave-библиотек
+
+Во всех трёх реализациях `openSerial` (проверено дизассемблированием):
+
+- открытие: `open(path, 0x102)` = `O_RDWR | O_NOCTTY`;
+- `TCGETS = 0x5401`, `TCSETS = 0x5402` (не `TCSETSW`); `libalytjni*` дополнительно
+  вызывают `TCFLSH = 0x540b` с аргументом `2` (`TCIOFLUSH`) перед финальным `TCSETS`;
+- итоговый `c_cflag` в младших битах: `0x18b2` = `B115200 | CS8 | CREAD | CLOCAL`;
+  предварительно сбрасываются `CBAUD`, `CSIZE`, `CSTOPB`, `PARENB` и `CRTSCTS`;
+- `c_iflag &= 0xfffffacd` (сбрасываются `BRKINT`, `INPCK`, `ISTRIP`, `ICRNL`, `IXON`);
+- `c_oflag &= ~OPOST`;
+- `c_lflag &= ~0x1b` (`ISIG | ICANON | ECHO | ECHOE`);
+- `libalytjni_4G.so` дополнительно задаёт `c_cc`: `VQUIT=0x7f`, `VSTOP=0`,
+  `VMIN=1`, `VTIME=5` (0.5 с); в более старом `libalytjni_orig.so` —
+  `VMIN=0`, `VTIME=0`;
+- `libserial-data-transmission-alyt.so` не меняет `c_cc` (остаются значения
+  после `TCGETS`), после `TCSETS` вызывает `bdPoweron()`, который открывает
+  `/dev/lytradiopower` и делает `ioctl(fd, 0x13, ...)` (GPIO92=1, см. 2.1).
+- Альтернативная `libserial-data-transmission.so` (`libserial-data-transmissio.so`)
+  открывает фиксированный `/dev/tcc-uart0` и настраивает те же 115200 8N1;
+  `libserial-data-transmission2.so` открывает фиксированный `/dev/mcu` и termios
+  не настраивает. Оба узла на живом хабе отсутствуют.
+
+#### Вендорский формат кадров Z-Wave-тракта (пока без живой проверки)
+
+- `com.takeoff.b.a.a` собирает запрос как `[0x01, len+1, payload..., XOR]`
+  (XOR-контроль `com.takeoff.f.c.a(payload, false)`), отправляет через
+  `AlytJni.serialSendData`, ждёт ответ до 3000 мс; в разборе ответа
+  sparse-switch по первому байту содержит ветки `2, 6, 15, 18, 24`.
+- `com.takeoff.b.a.b` использует запросы с заголовками `0x23`/`0x24`,
+  длиной/последовательностью/контрольной суммой и статические init-кадры
+  (`21 03 48 01 fd 00`, `21 03 48 01 fe 00`, `21 03 38 01 01 00`,
+  `21 03 38 01 02 00`, `21 02 18 02`, `21 06 48 02 f0 38 02 0e`); после
+  отправки — задержка 80 мс.
+- Это **вендорская обёртка**, а не подтверждённый стандартный Z-Wave Serial API
+  (SOF/ACK/checksum Z-Wave пока не сняты на живом модуле).
+
+### 1.2. Zigbee / CC2538 и CC1110 / 868 МГц по коду вендора
+
+**Zigbee (CC2538 ZNP) — SPI + GPIO, а не UART:**
+
+- В `LytCentral` класс `com.takeoff.zigbeedemo.AlytJni` грузит
+  `libalytjni_2.so` для HUB_3G и `libalytjni_4G_debug.so` (в
+  `/system/vendor/lib`) для HUB_4G. В Java-классе объявлены только
+  SPI/GPIO/capacitor-методы (`openSpi`, `openSpiSrdy`, `spiWriteRead`,
+  `readSpiSrdy`, `setGPIO`), вызовов `openSerial` из Java нет — нативные
+  `*_openSerial` остались неиспользуемыми экспортами.
+- `openSpi()` открывает `/dev/spidev0.1`; `openSpiSrdy()` открывает
+  `/dev/lyt_spi_status` (`GPIO73`); `spiWriteRead()` использует
+  `ioctl(SPI_IOC_MESSAGE(1) = 0x40206b00)` и дергает линии через
+  `/dev/lytradiopower`: перед передачей `0x56`/`0x50` (GPIO35=0, GPIO144=0),
+  после — `0x57`/`0x51` (GPIO35=1, GPIO144=1). `readSpiSrdy()` читает 4 байта
+  статуса GPIO73 (чтение узла переводит GPIO в input).
+- `zigbeedemo/a` (reset-обёртки): `c()` переводит GPIO37=0, затем GPIO36=0;
+  `b()` — GPIO36=1, затем GPIO37=1; `d()` шлёт SPI-команду `0x20`.
+  `zigbeedemo/m$a` при старте: GPIO37=0, GPIO36=0, пауза ~500 мс, сброс
+  ожидания SPI, GPIO36=1, GPIO37=1, пауза 10 мс, проверка ready, пауза
+  200 мс, инициализирующие SPI-команды и опрос координатора/GET DEV INFO.
+- `Lit/takeoff/lytcentral/b/a` управляет **GPIO146** через
+  `/dev/lyt_gpioctl` (в логах приложения — CC2538 backdoor/ROM pin):
+  normal reset `Z=false` — `a.c()` (GPIO37=0, GPIO36=0), затем GPIO146=0;
+  backdoor `Z=true` — `a.c()`, пауза 200 мс, GPIO146=1, `a.b()`
+  (GPIO36=1, затем GPIO37=1), пауза 200 мс, GPIO146 mode 1. Методы
+  `a/b.e()` и `c/a/b/b.f()` определяют полярность backdoor динамически:
+  выставляют GPIO146=1, сбрасывают/отпускают и проверяют SPI-команду `0x20`;
+  при успехе сохраняют полярность, иначе инвертируют.
+- В `LytCentral` есть путь прошивки
+  `firmware/CC2538NF23ZNP_HA1.2.1_20161217_01_TI_PATCH.bin`; SPI-загрузчик
+  использует команды `0x20`, `0x21`, `0x23`, `0x26`, `0x27`, `0x2a` и проверяет
+  CRC/валидность flash. Это сильное подтверждение **CC2538 ZNP**, но физическая
+  привязка выводов к плате остаётся **кандидатом** до проверки на живом модуле.
+
+**CC1110 / 868 МГц — bit-bang GPIO + `/dev/ttyMT2`:**
+
+- `com.takeoff.MazeDomotics.a` (singleton): `open()` вызывает
+  `MazeDomotics.AlytJni.setGPIO` (открывает `/dev/lytradiopower` и делает
+  `ioctl(fd, cmd, ...)`): `0x25`/37 → GPIO90=1, `0x27`/39 → GPIO89=1,
+  `0x23`/35 → GPIO88=1, `0x21`/33 → GPIO91=1, затем открывает `/dev/ttyMT2`;
+  `close()` — `0x20`/32 → GPIO91=0 и `0x22`/34 → GPIO88=0. Операции
+  чтения/записи flash CC1110 bit-bang-ят GPIO89/90/88 через тот же интерфейс.
+  Классы `com.takeoff.lyt.z.a.a.a.*` — прошивальщик CC1110 с командами
+  bit-bang flash. Это код-уровневая привязка **CC1110 к `/dev/ttyMT2`**, но она
+  конфликтует с комментарием стока «Connectivity BT/FM/GPS» и default `-d`
+  у `6620_launcher`; на живом хабе `6620_launcher` держит только `/dev/stpwmt`
+  (fd `ttyMT2` не наблюдался), однако перед открытием `/dev/ttyMT2` для CC1110
+  нужна проверка/координация с WMT.
+
+**Статусные узлы и ИК:**
+
+- `/dev/lyt_cc_icp_data` (`GPIO89`), `/dev/lyt_cc_irq` (`GPIO59`),
+  `/dev/lyt_zb_prog_data` (`GPIO127`) в `LytCentral` DEX и вендорских
+  `.so`/бинарниках **потребителей не имеют**; `/dev/lyt_spi_status` (`GPIO73`)
+  используется только SPI-слоем `zigbeedemo.AlytJni`. Чтение любого из этих
+  узлов переводит соответствующий GPIO в input (см. раздел 4).
+- ИК-передатчик (`/dev/ircontrol`) — отдельный bit-bang по GPIO117/116
+  (старт GPIO119/118, см. раздел 6), не UART.
 - `zbridge_tcp2` из пользовательских доработок 2026 года синтезирует ответы ZNP
   сам и **не является доказательством** реального протокола или UART.
 
@@ -198,8 +325,10 @@ latches стали `31=1, 32=0, 34=1`.
   (major 155, minor 0).
 - Вендорские `libalytjni*.so` содержат `openSpi`, `openSpiSrdy`,
   `spiWriteRead` и ссылаются на `/dev/spidev0.1` и `/dev/lyt_spi_status`.
-  Это подтверждает наличие SPI-канала, но не доказывает, какой именно радиомодуль
-  на нём висит.
+  В `LytCentral` этот SPI-слой использует `zigbeedemo/AlytJni`, а рядом есть
+  загрузчик прошивки `CC2538NF23ZNP_HA1.2.1_20161217_01_TI_PATCH.bin`; это
+  указывает на Zigbee-координатор **CC2538 ZNP** на SPI (см. 1.2), но
+  физическая привязка к плате пока не проверена живым обменом.
 
 ### 5.4. I2C
 
@@ -234,36 +363,48 @@ latches стали `31=1, 32=0, 34=1`.
 - Sysfs `remocon_store` принимает hex-строку и отправляет её; в стоковом init
   также фигурирует `/sys/class/sec/sec_ir/ir_send`.
 
-## 6. Кандидаты на радиомодули и что осталось доказать
+## 6. Радиомодули: что доказано кодом, а что ещё нужно проверить
 
-| Наблюдение | Что подтверждено | Что пока гипотеза |
+| Наблюдение | Подтверждено кодом/живым хабе | Что пока гипотеза / не проверено |
 |---|---|---|
-| `/dev/ttyMT1` .. `ttyMT3` | Физические UART и скорости по termios | Какой UART ведёт к Zigbee/Z-Wave; протокол и реальная скорость обмена |
-| `6620_launcher` → `/dev/ttyMT2`, `/dev/stpwmt` | Принадлежность к WMT/BT/FM/GPS стеку MediaTek | Использование этого же порта радиомодулями Zigbee/Z-Wave |
-| `/dev/lyt_zb_prog_data` (GPIO127) | Имя узла, чтение GPIO127 | Что именно это программирование/статус Zigbee |
-| `/dev/lyt_cc_irq` (GPIO59), `/dev/lyt_cc_icp_data` (GPIO89) | Имена и чтение GPIO | Связь с CC-серией/CC1110 и назначение ICP |
-| `/dev/lyt_spi_status` (GPIO73), `/dev/spidev0.1` | SPI-устройство и статусный GPIO | Какой радиомодуль сидит на SPI и его протокол |
-| `/dev/lytradiopower`, `bdPoweron` → GPIO92=1 | Драйвер, таблица команд, вызов из JNI | К какому именно модулю относится GPIO92 и полярность enable/reset |
+| `/dev/ttyMT1` | Z-Wave `com.takeoff.b.a.a` для HUB_4G (ветка SDK>=16) вызывает `AlytJni.openSerial("/dev/ttyMT1")`; `libalytjni_4G.so` ставит 115200 8N1; default `Lit/a/a/a` = HUB_4G | Реальный ответ модуля, протокол/модель Z-Wave-чипа и успешный открытый канал на живом хабе |
+| `/dev/ttyMT0` | Linux console; Z-Wave HUB_3G ветка `com.takeoff.b.a.a` использует его же через `libserial-data-transmission-alyt.so` (115200 8N1, GPIO92=1) | Кто реально висит на порту и можно ли освободить его от консоли |
+| `/dev/ttyMT2` | `com.takeoff.MazeDomotics.a` (CC1110/868 helper) открывает `/dev/ttyMT2` и bit-bang-ит GPIO90/89/88/91; `6620_launcher` имеет default `-d /dev/ttyMT2`, но живой процесс держит только `/dev/stpwmt` | Конфликт с WMT/BT/FM/GPS при открытии `ttyMT2`; реальный обмен CC1110 |
+| `/dev/ttyMT3` | Физический UART, IRQ 126, `9600 8N1` на простое | Потребитель в вендорском коде не найден |
+| `/dev/spidev0.1`, `/dev/lyt_spi_status` (GPIO73) | `zigbeedemo/AlytJni`: `openSpi`/`openSpiSrdy`/`spiWriteRead` (`SPI_IOC_MESSAGE 0x40206b00`), рукопожатие через `/dev/lytradiopower` (`0x50/0x51` → GPIO144, `0x56/0x57` → GPIO35); прошивка `CC2538NF23ZNP_*` и backdoor GPIO146 | Физическая распиновка CC2538, реальный ответ ZNP, точные роли GPIO36/37/146/35/144 |
+| `/dev/lyt_cc_icp_data` (GPIO89), `/dev/lyt_cc_irq` (GPIO59), `/dev/lyt_zb_prog_data` (GPIO127) | Драйверные read-обработчики (меняют GPIO на input); имена согласуются с CC1110/Zigbee | Потребителей в `LytCentral` DEX и вендорских `.so`/бинах не найдено; назначение узлов не доказано |
+| `/dev/lytradiopower`, `bdPoweron` → GPIO92=1 | Драйвер, таблица команд, вызов из `libserial-data-transmission-alyt.so` (`ioctl 0x13`) | К какому модулю относится GPIO92 и полярность enable/reset |
 | Config `lyt_gpio_switch_init` | Значения mode/out по GPIO | Назначение большинства GPIO (питание/сброс/линии прерываний) |
 
 Практические следующие шаги для T1.2/T3:
 
-1. Снять активность UART на живом хабе при попытке запуска вендорских сервисов
-   (или при подаче команд через `/dev/ttyMT*`) и проверить отклик на 9600/115200.
-2. Проверить, какие GPIO меняются при вызовах `bdPoweron` (`0x12/0x13`) и
-   `libalytjni_2` (`openSpi`, `openCapacitorKey`, `openLytRgbLed`) с логированием
-   `mtgpio/pin`.
-3. Снять физическую распиновку/прозвонить UART-тестовые точки на плате, чтобы
-   однозначно связать `ttyMT*`/SPI с Zigbee и Z-Wave.
-4. Отдельно разобраться с IRQ 136–138 (`mtk-uart` без счётчиков).
-5. Для Zigbee/Z-Wave не опираться на `zbridge_tcp2`: он синтетический.
+1. **Не трогать `ttyMT0`** (консоль) и не открывать `ttyMT2` без необходимости:
+   для Z-Wave-тракта ожидаемый порт — `/dev/ttyMT1`, 115200 8N1; безопасный
+   первый тест — открыть `/dev/ttyMT1` на 115200 8N1 с `O_NONBLOCK`/read-only
+   и снять пассивный обмен/ответ на штатный запрос, не дергая GPIO сброса.
+2. Проверить в контролируемом тесте последовательности сброса/backdoor CC2538
+   (`GPIO36=0`, `GPIO37=0` → `GPIO37=0`, `GPIO36=0`; `GPIO146` через
+   `/dev/lyt_gpioctl`) и SPI-команду `0x20`, фиксируя изменения `mtgpio/pin` и
+   не запуская одновременно WMT-переинициализацию.
+3. При необходимости отдельно проверить CC1110-helper на `/dev/ttyMT2` только
+   после понимания совместного использования с WMT/BT/FM/GPS.
+4. Снять физическую распиновку/прозвонить UART/SPI-тестовые точки на плате, чтобы
+   однозначно связать `ttyMT*`/SPI с Zigbee и Z-Wave и подтвердить модели чипов.
+5. Отдельно разобраться с IRQ 136–138 (`mtk-uart` без счётчиков).
+6. Для Zigbee/Z-Wave не опираться на `zbridge_tcp2`: он синтетический.
 
 ## 7. Итог
 
 - Подтверждены состав устройств Linux, UART-адреса/IRQ/termios, GPIO-интерфейсы
   (`lytradiopower`, `lyt_gpioctl`, `mtgpio`), статусные узлы, кнопки, LED, ИК,
   SPI/I2C/input/fb.
-- Точная привязка UART/SPI/GPIO к Zigbee и Z-Wave **остаётся недоказанной**;
-  модели чипов и протоколы обмена пока не подтверждены.
+- По вендорскому коду 2019 года доказаны: Z-Wave-тракт `com.takeoff.b.*`
+  (default HUB_4G; кандидат `b` не открывается на Linux, fallback `c` →
+  `/dev/ttyMT1` 115200 8N1 для HUB_4G / `/dev/ttyMT0` для HUB_3G), termios и
+  формат кадров; Zigbee-слой `zigbeedemo` — SPI `/dev/spidev0.1` + GPIO
+  (CC2538 ZNP, backdoor GPIO146), CC1110-helper — `/dev/ttyMT2` + bit-bang.
+- Физическая привязка выводов, реальные ответы модулей и модели чипов на живом
+  хабе **остаются недоказанными** до этапа T3; WPA2-подключение требует
+  тестовых учётных данных.
 - Этот документ дополняет `docs/stock-system.md` (состав стоковой системы) и
   используется при выполнении T2/T3/T4.
