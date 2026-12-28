@@ -60,7 +60,7 @@ Ramdisk содержит `init.rc`, `init.mt6752.rc`, `init.project.rc`, `init.u
 | `eth0setup` | `/system/bin/sh /system/bin/eth0_setup`, `oneshot`, class `core` | `init.project.rc` |
 | `resetlongpress` | `/system/bin/sh /system/bin/reset_longpress`, class `core` | `init.project.rc` |
 | `wdk_kicker` | `/sbin/busybox sh -c "while true; do echo 0 20 30 > /proc/wdk; usleep 50000; done"` | `init.rc` |
-| `power_on` | `/sbin/power_on`, `oneshot`, class `core`; открывает `/dev/lytradiopower` и делает `ioctl(2)` (для драйвера это default-ветка, см. `hardware-map.md`) | `init.rc` |
+| `power_on` | `/sbin/power_on`, `oneshot`, class `core`; открывает `/dev/lytradiopower` и делает `ioctl(fd, 2, &zero)` — это перехватывается VFS как `FIGETBSZ`, до драйвера не доходит и для GPIO/питания является no-op (см. `hardware-map.md`, 2.1) | `init.rc` |
 | `telnetd` | `/sbin/telnetd -p 2323 -l /system/bin/sh`, `user root` | `init.rc` |
 | `flash_recovery` | `/system/etc/install-recovery.sh`, `oneshot`, class `main` | `init.rc` |
 | `ueventd`, `healthd`, `vold`, `netd`, `servicemanager`, `zygote`, `surfaceflinger`, `media`, `installd`, `keystore`, `fotabinder` и др. | стандартный Android 4.4 init | `init.rc` |
@@ -188,6 +188,10 @@ Ramdisk содержит `init.rc`, `init.mt6752.rc`, `init.project.rc`, `init.u
   (`*.before_*`).
 - `zbridge_tcp2` — синтетический TCP-мост, который **сам генерирует ответы ZNP**;
   его логи/строки нельзя использовать как доказательство реального протокола модуля.
+  Это относится именно к версии из нашего дампа (2026-09-15). В сторонней
+  прошивке Qwarts 404 Beta.4 (11.12.2026, в наш дамп не входит) уже используется
+  другой, прозрачный `zbridge_tcp2` с реальным CC2538 Z-Stack 3.0.2 ZNP по SPI;
+  см. `docs/qwarts.md`.
 - `bin/crond` — 24-байтная заглушка (2026-06-24).
 - `lib/libduktape.so` (2026-06-20), `media/bootanimation.zip*`, `etc/hosts`,
   `etc/resolv.conf`, `etc/hub_timezone.conf`, `app/MQTTDash.apk` (2026-09-15),
@@ -199,8 +203,12 @@ Ramdisk содержит `init.rc`, `init.mt6752.rc`, `init.project.rc`, `init.u
 
 ## 8. Открытые вопросы T1.1/T1.2
 
-- Точная модель Zigbee- и Z-Wave-модулей по файлам не доказана.
-- `zbridge_tcp2` не может служить подтверждением протокола Zigbee.
+- Точная модель Zigbee- и Z-Wave-модулей по файлам не доказана. По сторонним
+  данным Qwarts (`docs/qwarts.md`): Zigbee — CC2538 на SPI, Z-Wave на MCLH-01
+  не распаян, CC1110 распаян (но Qwarts указывает SPI, а вендорский helper —
+  `/dev/ttyMT2`). Эти сведения требуют проверки на нашем хабе.
+- Старый `zbridge_tcp2` из нашего дампа не может служить подтверждением
+  протокола Zigbee; прозрачный мост Qwarts 404 Beta.4 — отдельный артефакт.
 - WMT/Wi-Fi: ручной запуск, создание `wlan0`, control-сокет и сканирование
   сетей проверены на живом Linux; автоматический запуск из образа №7 и
   перезагрузка проверены. Полное подключение WPA2 и получение IP по DHCP не
