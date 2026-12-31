@@ -1,0 +1,93 @@
+#!/bin/sh
+# Native CC2538 Zigbee SPI<->TCP ZNP bridge on port 9999.
+#
+# zbridge probes the chip first; -y allows the proven GPIO146/36/37 reset
+# sequence only when the probe fails or SRDY is stuck high.  No BSL erase or
+# flash operation is performed.
+
+BIN=/usr/bin/zbridge
+PORT=9999
+PID=/run/zbridge.pid
+
+log() {
+	[ -n "$LOG" ] && echo "$(date '+%F %T') $*" >> "$LOG" 2>/dev/null
+}
+
+set_log() {
+	LOG=/mnt/cache/zigbee.log
+	if ! grep -q ' /mnt/cache ' /proc/mounts 2>/dev/null; then
+		mkdir -p /mnt/cache
+		mount -t ext4 /dev/mmcblk0p17 /mnt/cache 2>/dev/null
+	fi
+	if ! grep -q ' /mnt/cache ' /proc/mounts 2>/dev/null; then
+		LOG=/var/log/zigbee.log
+	fi
+}
+
+start() {
+	set_log
+	log "=== zigbee init ==="
+	if [ ! -x "$BIN" ]; then
+		log "ERROR: $BIN missing"
+		return 1
+	fi
+	for d in /dev/spidev0.1 /dev/lyt_spi_status /dev/lytradiopower \
+		 /dev/lyt_gpioctl; do
+		if [ ! -e "$d" ]; then
+			log "ERROR: required device $d missing"
+			return 1
+		fi
+	done
+	if [ -f "$PID" ] && kill -0 "$(cat "$PID")" 2>/dev/null; then
+		log "zbridge already running pid=$(cat "$PID")"
+		return 0
+	fi
+	"$BIN" -p "$PORT" -y >>"$LOG" 2>&1 &
+	zpid=$!
+	echo "$zpid" > "$PID"
+	sleep 1
+	if kill -0 "$zpid" 2>/dev/null; then
+		log "zbridge started pid=$zpid port=$PORT"
+	else
+		log "ERROR: zbridge exited early"
+		rm -f "$PID"
+		return 1
+	fi
+}
+
+stop() {
+	set_log
+	if [ -f "$PID" ]; then
+		zpid=$(cat "$PID")
+		kill "$zpid" 2>/dev/null
+		n=0
+		while kill -0 "$zpid" 2>/dev/null && [ "$n" -lt 8 ]; do
+			n=$((n + 1))
+			sleep 1
+		done
+		if kill -0 "$zpid" 2>/dev/null; then
+			kill -9 "$zpid" 2>/dev/null
+		fi
+		rm -f "$PID"
+		log "zbridge stopped pid=$zpid"
+	else
+		log "zbridge not running"
+	fi
+}
+
+case "$1" in
+	start)
+		start
+		;;
+	stop)
+		stop
+		;;
+	restart)
+		stop
+		start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}"
+		exit 1
+		;;
+esac

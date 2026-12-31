@@ -60,6 +60,7 @@ chmod 0755 \
 	"$BOARD/overlay/etc/init.d/S00hub" \
 	"$BOARD/overlay/etc/init.d/S20platform" \
 	"$BOARD/overlay/etc/init.d/S45wifi" \
+	"$BOARD/overlay/etc/init.d/S50zigbee" \
 	"$BOARD/overlay/usr/bin/cpu_thermal.sh" \
 	"$BOARD/overlay/usr/bin/cpu_test.sh"
 
@@ -90,6 +91,11 @@ mkdir -p "$BOARD/overlay/usr/bin"
 	-Wl,--build-id=none \
 	-o "$BOARD/overlay/usr/bin/wifictl" "$ROOT/tools/wifictl.c"
 chmod 0755 "$BOARD/overlay/usr/bin/wifictl"
+log "compiling zbridge with $CC"
+"$CC" -Os -Wall -Wextra -Werror -static -s \
+	-Wl,--build-id=none \
+	-o "$BOARD/overlay/usr/bin/zbridge" "$ROOT/tools/zbridge.c"
+chmod 0755 "$BOARD/overlay/usr/bin/zbridge"
 
 # 2. Build BusyBox/rootfs and the cpio.gz image.
 log "building rootfs (jobs=$JOBS, SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH)"

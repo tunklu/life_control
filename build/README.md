@@ -2,20 +2,22 @@
 
 ## Текущее состояние
 
-Последний **проверенный на хабе** образ — **№7**: стоковое ядро Linux 3.10.48 +
+Последний **проверенный на хабе** образ — **№8**: стоковое ядро Linux 3.10.48 +
 воспроизводимая сборка Buildroot 2026.11. В образе есть `S20platform`
 (ro `/system` с p16, `/dev/__properties__`, узлы WMT), `S45wifi` (запуск
-`wmt_loader`/`6620_launcher`, `wlan0`, `wpa_supplicant`, `udhcpc`) и `wifictl`.
-Образ прошит через SP Flash Tool и проверен на живом хабе, включая
-автоматический запуск WMT/Wi-Fi и перезагрузку. Образ №6 также прошивался, но
-выявил проблему: `/mnt/cache` имеет права `0770`, а `wpa_supplicant` работает
-под UID 1010; в №7 `S45wifi` добавляет `chmod o+x /mnt/cache`.
+`wmt_loader`/`6620_launcher`, `wlan0`, `wpa_supplicant`, `udhcpc`), `wifictl`,
+`S50zigbee` и нативный Zigbee SPI↔TCP-мост `zbridge` (порт 9999, Qwarts-кадры
+`[FE][L][cmd0][cmd1][payload][checksum]`). Образ прошит через SP Flash Tool и
+проверен на живом хабе, включая автоматический запуск WMT/Wi-Fi и Zigbee-моста
+и перезагрузку. Образ №6 также прошивался, но выявил проблему: `/mnt/cache` имеет
+права `0770`, а `wpa_supplicant` работает под UID 1010; в №7 `S45wifi`
+добавляет `chmod o+x /mnt/cache`.
 
-Контрольные суммы текущих артефактов (`out/SHA256SUMS`, образ №7):
+Контрольные суммы текущих артефактов (`out/SHA256SUMS`, образ №8):
 
-- `out/rootfs.cpio.gz` — `486fd4b805713a785e7b8788be5b2e0e9ad178e03ce998ab7e725bf26891000a`
-- `out/ramdisk-mt6732-linux.img` — `048779c871c3d5f94bc921e0b210ebbe85883c04db1d95186263a1775668378c`
-- `out/boot-mt6732-linux.img` — `2b482399df1d4cbcfa1be26c1d3326eae3f89c4661404fd835e531fa981972d6`
+- `out/rootfs.cpio.gz` — `728eaff450a473f9b36d68633d01a81e50f268c1558e47d693870042d99c474e`
+- `out/ramdisk-mt6732-linux.img` — `e8503f3ddea8410d0fa169521fe17e9dc9cf5fe2c960fcb892a3af4f9052ad44`
+- `out/boot-mt6732-linux.img` — `5e84c97c0ec533451a6f67fcd35d8000355f5ff01b893d3d806c8148930f16be`
 - `out/spflash/boot.img` — совпадает с `out/boot-mt6732-linux.img`
 
 Штатный `boot.img` сохранён для отката: `stock/partitions/07_boot.img` и
@@ -40,7 +42,7 @@ Buildroot 2026.11, внешний тулчейн Bootlin `armv7-eabihf--musl--st
 BusyBox init, статическая таблица `/dev` + mdev, rootfs = initramfs (`cpio.gz`).
 
 Исходники конфигурации: `buildroot/mt6732_hub_defconfig`, `buildroot/busybox.fragment`,
-`buildroot/overlay/`, `tools/wifictl.c`.
+`buildroot/overlay/`, `tools/wifictl.c`, `tools/zbridge.c`.
 
 Сборка одной командой из корня репозитория (загрузки и промежуточные файлы
 остаются в `work/`, `/tmp` не используется):
@@ -50,7 +52,7 @@ CLEAN=1 ./build/build_image.sh
 ```
 
 Скрипт скачивает/проверяет по SHA256 Buildroot и кэширует исходники в
-`work/br/dl`, собирает тулчейн, компилирует `wifictl`, собирает rootfs, упаковывает
+`work/br/dl`, собирает тулчейн, компилирует `wifictl` и `zbridge`, собирает rootfs, упаковывает
 его в MTK-заголовок `ROOTFS`, собирает `boot`-образ со стоковым ядром через
 `build/mkboot.py` и записывает `out/SHA256SUMS` и `out/spflash/boot.img`.
 Подробности и закреплённые SHA256 — в `buildroot/README`.
@@ -106,6 +108,17 @@ CLEAN=1 ./build/build_image.sh
   `/run/wpa_supplicant/wlan0` и `udhcpc -i wlan0 -b -A 10`. Повторный запуск
   WMT при существующем `wlan0` не выполняется; `stop`/`restart` управляют только
   `wpa_supplicant` и `udhcpc`. Лог — `/mnt/cache/wifi.log`.
+- `/etc/init.d/S50zigbee`: запускает `/usr/bin/zbridge -p 9999 -y` (лог
+  `/mnt/cache/zigbee.log`, pid `/run/zbridge.pid`). `zbridge` сначала безопасно
+  опрашивает CC2538 через `/dev/spidev0.1` (mode 3, 500 кГц),
+  `/dev/lyt_spi_status` (GPIO73 SRDY), `/dev/lytradiopower` (handshake
+  GPIO35/144, reset GPIO36/37) и `/dev/lyt_gpioctl` (GPIO146 backdoor); при
+  нездоровом чипе (нет ответа `65 05` или SRDY=1) выполняет проверенную
+  reset-последовательность GPIO146/36/37. Он не отправляет несовместимую
+  Qwarts TC-команду `01 2f 09 00`, держит интервал ~500 мс между запросами и
+  отдаёт TCP-кадры на порт 9999. На холодной загрузке и после перезагрузки
+  мост автоматически поднимается, при необходимости сбрасывает чип и отвечает
+  `fe 01 65 05 00 61` на кадр `fe 04 25 05 00 00 00 00 24`.
 - `/usr/bin/wifictl`: статическая ARM-утилита для управления `wpa_supplicant`
   через UNIX `SOCK_DGRAM` (штатный `wpa_cli` к сокету не подключается):
   `wifictl STATUS`, `wifictl SCAN`, `wifictl SCAN_RESULTS`,
@@ -119,8 +132,8 @@ CLEAN=1 ./build/build_image.sh
 ## Проверка
 
 - Собранный ARM-бинарь BusyBox проверен в chroot на самом хабе: `BUSYBOX_RUNS`.
-- Синтаксис `/init`, `S00hub`, `S20platform`, `S45wifi`, `cpu_thermal.sh`,
-  `cpu_test.sh` проверен busybox `sh -n`.
+- Синтаксис `/init`, `S00hub`, `S20platform`, `S45wifi`, `S50zigbee`,
+  `cpu_thermal.sh`, `cpu_test.sh` проверен busybox `sh -n`.
 - На штатном ядре проведён тест 4 ядер под полной нагрузкой: нагрев 44→47.6°C за
   50 с, перегрева нет; подробности в `build/thermal-test.log`.
 - Образ №5 прошит и проверен на живом хабе:
@@ -150,9 +163,20 @@ CLEAN=1 ./build/build_image.sh
   - `wifictl STATUS`, `SCAN` и `SCAN_RESULTS` работают (получен список WPA2-сетей);
   - после перезагрузки (проверено с правами `/mnt/cache` `0770` до запуска
     `S45wifi`) система снова автоматически поднимает WMT/Wi-Fi, `eth0` работает.
+- Образ №8 прошит через SP Flash Tool v5.1744 (только `boot`) и проверен на
+  живом хабе:
+  - холодная загрузка и перезагрузка: `eth0` `192.168.10.80/24`, telnet `:2323`,
+    `S20platform`, `S45wifi` (`wlan0`, `wpa_supplicant`, `udhcpc`) работают;
+  - `S50zigbee` автоматически запускает `/usr/bin/zbridge -p 9999 -y`; при
+    необходимости мост сам выполняет reset CC2538 и пишет
+    `chip ready (attempt 1)` в `/mnt/cache/zigbee.log`;
+  - живой TCP-запрос на `:9999` (`fe 04 25 05 00 00 00 00 24`) получает
+    `fe 01 65 05 00 61` (ZDO_ACTIVE_EP_RSP) как после холодной загрузки, так и
+    после перезагрузки.
 - Ещё **не проверялось** на живом Linux: полное подключение WPA2 и получение IP
-  по DHCP (нет тестовых учётных данных), Zigbee/Z-Wave, LVGL/framebuffer, камера,
-  полный ребут-тест всех подсистем.
+  по DHCP (нет тестовых учётных данных), подключение ZNP-стека и сопряжение
+  Zigbee-датчика, Z-Wave/CC1110, LVGL/framebuffer, камера, полный ребут-тест
+  всех подсистем.
 
 ## Прошивка и откат
 
